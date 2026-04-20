@@ -1,0 +1,206 @@
+mod cli;
+mod types;
+mod ldap;
+mod collectors;
+mod acl;
+mod output;
+
+use clap::Parser;
+
+use cli::Args;
+use collectors::*;
+use ldap::LdapClient;
+use output::OutputWriter;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args = Args::parse();
+
+    // Initialize logging
+    if args.verbose {
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("debug")).init();
+    } else {
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    }
+    println!("  BloodHound AD Collector (Rust) v{}", env!("CARGO_PKG_VERSION"));
+    println!("  LDAP Query Obfuscation: {}", if args.no_obfuscation { "DISABLED" } else { "ENABLED" });
+    println!();
+
+    let methods = args.resolve_collection_methods();
+    println!("  Collection Methods: {:#?}", methods);
+    println!();
+
+    // Connect to LDAP
+    println!("[*] Connecting to LDAP server...");
+    let mut client = LdapClient::connect(&args).await?;
+    println!("[+] Connected to {} (Domain: {})", args.ldap_url(), client.domain());
+    println!("[+] Domain SID: {}", client.domain_sid());
+
+    // ── Dump Names Mode: query all sAMAccountName and exit ──
+    if args.dump_names {
+        use ldap::obfuscator::filter_all_samaccountname;
+        use ldap::client::get_attr;
+
+        let filter = filter_all_samaccountname(false);
+        if args.verbose {
+            println!("[DEBUG] LDAP Filter: {}", filter);
+        }
+
+        println!("[*] Querying all sAMAccountName...");
+        let entries = client.paged_search(&filter, &["samaccountname", "samaccounttype", "objectclass"]).await?;
+
+        let mut users = Vec::new();
+        let mut computers = Vec::new();
+        let mut groups = Vec::new();
+        let mut other = Vec::new();
+
+        for entry in &entries {
+            let name = get_attr(entry, "samaccountname").unwrap_or_default();
+            let sat = get_attr(entry, "samaccounttype")
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(0);
+
+            match sat {
+                805306368 | 805306370 => users.push(name),
+                805306369 => computers.push(name),
+                268435456 | 268435457 | 536870912 | 536870913 => groups.push(name),
+                _ => other.push(name),
+            }
+        }
+
+        println!();
+        println!("══════════════════════════════════════════════");
+        println!("  sAMAccountName Dump — {} total objects", entries.len());
+        println!("══════════════════════════════════════════════");
+        println!();
+
+        users.sort();
+        computers.sort();
+        groups.sort();
+        other.sort();
+
+        println!("── Users ({} ──", users.len());
+        for name in &users { println!("  {}", name); }
+
+        println!();
+        println!("── Computers ({}) ──", computers.len());
+        for name in &computers { println!("  {}", name); }
+
+        println!();
+        println!("── Groups ({}) ──", groups.len());
+        for name in &groups { println!("  {}", name); }
+
+        if !other.is_empty() {
+            println!();
+            println!("── Other ({}) ──", other.len());
+            for name in &other { println!("  {}", name); }
+        }
+
+        println!();
+        println!("[+] Dump complete: {} users, {} computers, {} groups, {} other",
+            users.len(), computers.len(), groups.len(), other.len());
+
+        client.disconnect().await?;
+        return Ok(());
+    }
+
+    // Phase 1: Collect basic data for principal resolution
+    let mut result = CollectionResult::new();
+    let empty_resolver = acl::parser::SimplePrincipalResolver::new();
+
+    println!("[*] Collecting domain objects...");
+    match domains::DomainCollector::collect(&mut client, &empty_resolver, methods).await {
+        Ok(data) => {
+            println!("[+] Collected {} domains", data.len());
+            result.domains = data;
+        }
+        Err(e) => println!("[-] Domain collection error: {}", e),
+    }
+
+    println!("[*] Collecting user objects...");
+    match users::UserCollector::collect(&mut client, &empty_resolver, methods).await {
+        Ok(data) => {
+            println!("[+] Collected {} users", data.len());
+            result.users = data;
+        }
+        Err(e) => println!("[-] User collection error: {}", e),
+    }
+
+    println!("[*] Collecting group objects...");
+    match groups::GroupCollector::collect(&mut client, &empty_resolver, methods).await {
+        Ok(data) => {
+            println!("[+] Collected {} groups", data.len());
+            result.groups = data;
+        }
+        Err(e) => println!("[-] Group collection error: {}", e),
+    }
+
+    println!("[*] Collecting computer objects...");
+    match computers::ComputerCollector::collect(&mut client, &empty_resolver, methods).await {
+        Ok(data) => {
+            println!("[+] Collected {} computers", data.len());
+            result.computers = data;
+        }
+        Err(e) => println!("[-] Computer collection error: {}", e),
+    }
+
+    println!("[*] Collecting GPO objects...");
+    match gpos::GPOCollector::collect(&mut client, &empty_resolver, methods).await {
+        Ok(data) => {
+            println!("[+] Collected {} GPOs", data.len());
+            result.gpos = data;
+        }
+        Err(e) => println!("[-] GPO collection error: {}", e),
+    }
+
+    println!("[*] Collecting OU objects...");
+    match ous::OUCollector::collect(&mut client, &empty_resolver, methods).await {
+        Ok(data) => {
+            println!("[+] Collected {} OUs", data.len());
+            result.ous = data;
+        }
+        Err(e) => println!("[-] OU collection error: {}", e),
+    }
+
+    println!("[*] Collecting container objects...");
+    match containers::ContainerCollector::collect(&mut client, &empty_resolver, methods).await {
+        Ok(data) => {
+            println!("[+] Collected {} containers", data.len());
+            result.containers = data;
+        }
+        Err(e) => println!("[-] Container collection error: {}", e),
+    }
+
+    // Write output
+    println!();
+    println!("[*] Writing output...");
+    let writer = OutputWriter::new(
+        &args.output_directory,
+        args.no_zip,
+        args.zip_password.clone(),
+    );
+
+    let files = writer.write_all(&result, methods)?;
+
+    println!();
+    println!("[+] Output written:");
+    for file in &files {
+        println!("    - {}", file.display());
+    }
+
+    // Summary
+    println!();
+    println!("[+] Collection complete:");
+    println!("    Users:      {}", result.users.len());
+    println!("    Groups:     {}", result.groups.len());
+    println!("    Computers:  {}", result.computers.len());
+    println!("    Domains:    {}", result.domains.len());
+    println!("    GPOs:       {}", result.gpos.len());
+    println!("    OUs:        {}", result.ous.len());
+    println!("    Containers: {}", result.containers.len());
+
+    // Disconnect
+    client.disconnect().await?;
+
+    Ok(())
+}
