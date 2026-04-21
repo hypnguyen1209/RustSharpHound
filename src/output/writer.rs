@@ -68,6 +68,36 @@ impl OutputWriter {
             files.push(path);
         }
 
+        if !result.root_cas.is_empty() {
+            let path = self.write_json("rootcas.json", &result.root_cas, "rootcas", methods.bits())?;
+            files.push(path);
+        }
+
+        if !result.enterprise_cas.is_empty() {
+            let path = self.write_json("enterprisecas.json", &result.enterprise_cas, "enterprisecas", methods.bits())?;
+            files.push(path);
+        }
+
+        if !result.nt_auth_stores.is_empty() {
+            let path = self.write_json("ntauthstores.json", &result.nt_auth_stores, "ntauthstores", methods.bits())?;
+            files.push(path);
+        }
+
+        if !result.cert_templates.is_empty() {
+            let path = self.write_json("certtemplates.json", &result.cert_templates, "certtemplates", methods.bits())?;
+            files.push(path);
+        }
+
+        if !result.issuance_policies.is_empty() {
+            let path = self.write_json("issuancepolicies.json", &result.issuance_policies, "issuancepolicies", methods.bits())?;
+            files.push(path);
+        }
+
+        if !result.aiacas.is_empty() {
+            let path = self.write_json("aiacas.json", &result.aiacas, "aiacas", methods.bits())?;
+            files.push(path);
+        }
+
         // ZIP if requested
         if !self.no_zip && !files.is_empty() {
             let zip_path = self.create_zip(&files)?;

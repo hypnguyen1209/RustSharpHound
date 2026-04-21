@@ -11,7 +11,7 @@ use crate::types::CollectionMethod;
 pub struct Args {
     // ── Collection Options ──
 
-    #[arg(short = 'c', long = "collectionmethods", default_value = "Default",
+    #[arg(short = 'c', long = "collectionmethods", default_value = "DCOnly",
           value_name = "METHODS",
           help = "Collection Methods: Container, Group, LocalGroup, GPOLocalGroup, \
                  Session, LoggedOn, ObjectProps, ACL, ComputerOnly, Trusts, Default, \

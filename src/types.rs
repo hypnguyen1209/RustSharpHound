@@ -206,6 +206,17 @@ pub struct UserProperties {
     pub when_created: Option<i64>,
     #[serde(rename = "isdeleted")]
     pub is_deleted: Option<bool>,
+    #[serde(rename = "msa")]
+    pub msa: Option<bool>,
+    #[serde(rename = "gmsa")]
+    pub gmsa: Option<bool>,
+    // ACL-related computed properties
+    #[serde(rename = "doesanyacegrantownerrights")]
+    pub does_any_ace_grant_owner_rights: Option<bool>,
+    #[serde(rename = "doesanyinheritedacegrantownerrights")]
+    pub does_any_inherited_ace_grant_owner_rights: Option<bool>,
+    #[serde(rename = "adminsdholderprotected")]
+    pub admin_sdholder_protected: Option<bool>,
 }
 
 // ── Group Properties ──
@@ -230,6 +241,12 @@ pub struct GroupProperties {
     pub when_created: Option<i64>,
     #[serde(rename = "isdeleted")]
     pub is_deleted: Option<bool>,
+    #[serde(rename = "doesanyacegrantownerrights")]
+    pub does_any_ace_grant_owner_rights: Option<bool>,
+    #[serde(rename = "doesanyinheritedacegrantownerrights")]
+    pub does_any_inherited_ace_grant_owner_rights: Option<bool>,
+    #[serde(rename = "adminsdholderprotected")]
+    pub admin_sdholder_protected: Option<bool>,
 }
 
 // ── Computer Properties ──
@@ -275,6 +292,12 @@ pub struct ComputerProperties {
     pub when_created: Option<i64>,
     #[serde(rename = "isdeleted")]
     pub is_deleted: Option<bool>,
+    #[serde(rename = "doesanyacegrantownerrights")]
+    pub does_any_ace_grant_owner_rights: Option<bool>,
+    #[serde(rename = "doesanyinheritedacegrantownerrights")]
+    pub does_any_inherited_ace_grant_owner_rights: Option<bool>,
+    #[serde(rename = "adminsdholderprotected")]
+    pub admin_sdholder_protected: Option<bool>,
 }
 
 // ── Domain Properties ──
@@ -296,6 +319,29 @@ pub struct DomainProperties {
     #[serde(rename = "whencreated")]
     pub when_created: Option<i64>,
     pub collected: Option<bool>,
+    // Password policy
+    #[serde(rename = "machineaccountquota")]
+    pub machine_account_quota: Option<i64>,
+    #[serde(rename = "minpwdlength")]
+    pub min_pwd_length: Option<i64>,
+    #[serde(rename = "pwdproperties")]
+    pub pwd_properties: Option<i64>,
+    #[serde(rename = "pwdhistorylength")]
+    pub pwd_history_length: Option<i64>,
+    #[serde(rename = "lockoutthreshold")]
+    pub lockout_threshold: Option<i64>,
+    #[serde(rename = "minpwdage")]
+    pub min_pwd_age: Option<i64>,
+    #[serde(rename = "maxpwdage")]
+    pub max_pwd_age: Option<i64>,
+    #[serde(rename = "lockoutduration")]
+    pub lockout_duration: Option<i64>,
+    #[serde(rename = "lockoutobservationwindow")]
+    pub lockout_observation_window: Option<i64>,
+    #[serde(rename = "doesanyacegrantownerrights")]
+    pub does_any_ace_grant_owner_rights: Option<bool>,
+    #[serde(rename = "doesanyinheritedacegrantownerrights")]
+    pub does_any_inherited_ace_grant_owner_rights: Option<bool>,
 }
 
 // ── GPO Properties ──
@@ -318,6 +364,12 @@ pub struct GPOProperties {
     pub when_created: Option<i64>,
     #[serde(rename = "isdeleted")]
     pub is_deleted: Option<bool>,
+    #[serde(rename = "gpostatus")]
+    pub gpo_status: Option<String>,
+    #[serde(rename = "doesanyacegrantownerrights")]
+    pub does_any_ace_grant_owner_rights: Option<bool>,
+    #[serde(rename = "doesanyinheritedacegrantownerrights")]
+    pub does_any_inherited_ace_grant_owner_rights: Option<bool>,
 }
 
 // ── OU Properties ──
@@ -340,6 +392,10 @@ pub struct OUProperties {
     pub blocks_inheritance: Option<bool>,
     #[serde(rename = "isdeleted")]
     pub is_deleted: Option<bool>,
+    #[serde(rename = "doesanyacegrantownerrights")]
+    pub does_any_ace_grant_owner_rights: Option<bool>,
+    #[serde(rename = "doesanyinheritedacegrantownerrights")]
+    pub does_any_inherited_ace_grant_owner_rights: Option<bool>,
 }
 
 // ── Container Properties ──
@@ -364,6 +420,10 @@ pub struct ContainerProperties {
     pub is_acl_protected_prop: Option<bool>,
     #[serde(rename = "isdeleted")]
     pub is_deleted: Option<bool>,
+    #[serde(rename = "doesanyacegrantownerrights")]
+    pub does_any_ace_grant_owner_rights: Option<bool>,
+    #[serde(rename = "doesanyinheritedacegrantownerrights")]
+    pub does_any_inherited_ace_grant_owner_rights: Option<bool>,
 }
 
 // ── Domain Trust ──
@@ -564,6 +624,320 @@ pub struct ContainerObject {
     pub properties: ContainerProperties,
     #[serde(rename = "ChildObjects")]
     pub child_objects: Option<Vec<TypedPrincipal>>,
+    #[serde(rename = "Aces")]
+    pub aces: Option<Vec<ACE>>,
+    #[serde(rename = "IsDeleted")]
+    pub is_deleted: bool,
+    #[serde(rename = "IsACLProtected")]
+    pub is_acl_protected: bool,
+    #[serde(rename = "ContainedBy")]
+    pub contained_by: Option<TypedPrincipal>,
+}
+
+// ── Certificate Objects ──
+
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[allow(dead_code)]
+pub struct CertBaseProperties {
+    pub domain: Option<String>,
+    pub name: Option<String>,
+    #[serde(rename = "distinguishedname")]
+    pub distinguished_name: Option<String>,
+    #[serde(rename = "domainsid")]
+    pub domain_sid: Option<String>,
+    #[serde(rename = "highvalue")]
+    pub high_value: Option<bool>,
+    #[serde(rename = "description")]
+    pub description: Option<String>,
+    #[serde(rename = "whencreated")]
+    pub when_created: Option<i64>,
+    #[serde(rename = "isdeleted")]
+    pub is_deleted: Option<bool>,
+}
+
+/// Extended properties for AIACA
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+pub struct AIACAProperties {
+    pub domain: Option<String>,
+    pub name: Option<String>,
+    #[serde(rename = "distinguishedname")]
+    pub distinguished_name: Option<String>,
+    #[serde(rename = "domainsid")]
+    pub domain_sid: Option<String>,
+    #[serde(rename = "highvalue")]
+    pub high_value: Option<bool>,
+    #[serde(rename = "description")]
+    pub description: Option<String>,
+    #[serde(rename = "whencreated")]
+    pub when_created: Option<i64>,
+    #[serde(rename = "isdeleted")]
+    pub is_deleted: Option<bool>,
+    #[serde(rename = "certthumbprint")]
+    pub cert_thumbprint: Option<String>,
+    #[serde(rename = "certname")]
+    pub cert_name: Option<String>,
+    #[serde(rename = "hasbasicconstraints")]
+    pub has_basic_constraints: Option<bool>,
+    #[serde(rename = "basicconstraintpathlength")]
+    pub basic_constraint_path_length: Option<i64>,
+    #[serde(rename = "crosscertificatepair")]
+    pub cross_certificate_pair: Option<Vec<String>>,
+    #[serde(rename = "hascrosscertificatepair")]
+    pub has_cross_certificate_pair: Option<bool>,
+}
+
+/// Extended properties for NTAuthStore
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+pub struct NTAuthStoreProperties {
+    pub domain: Option<String>,
+    pub name: Option<String>,
+    #[serde(rename = "distinguishedname")]
+    pub distinguished_name: Option<String>,
+    #[serde(rename = "domainsid")]
+    pub domain_sid: Option<String>,
+    #[serde(rename = "highvalue")]
+    pub high_value: Option<bool>,
+    #[serde(rename = "description")]
+    pub description: Option<String>,
+    #[serde(rename = "whencreated")]
+    pub when_created: Option<i64>,
+    #[serde(rename = "isdeleted")]
+    pub is_deleted: Option<bool>,
+}
+
+/// Extended properties for IssuancePolicy
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+pub struct IssuancePolicyProperties {
+    pub domain: Option<String>,
+    pub name: Option<String>,
+    #[serde(rename = "distinguishedname")]
+    pub distinguished_name: Option<String>,
+    #[serde(rename = "domainsid")]
+    pub domain_sid: Option<String>,
+    #[serde(rename = "highvalue")]
+    pub high_value: Option<bool>,
+    #[serde(rename = "description")]
+    pub description: Option<String>,
+    #[serde(rename = "whencreated")]
+    pub when_created: Option<i64>,
+    #[serde(rename = "isdeleted")]
+    pub is_deleted: Option<bool>,
+    #[serde(rename = "displayname")]
+    pub display_name: Option<String>,
+    #[serde(rename = "oid")]
+    pub oid: Option<String>,
+}
+
+/// Extended properties for certificate templates (ADCS)
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+pub struct CertTemplateProperties {
+    pub domain: Option<String>,
+    pub name: Option<String>,
+    #[serde(rename = "distinguishedname")]
+    pub distinguished_name: Option<String>,
+    #[serde(rename = "domainsid")]
+    pub domain_sid: Option<String>,
+    #[serde(rename = "highvalue")]
+    pub high_value: Option<bool>,
+    #[serde(rename = "description")]
+    pub description: Option<String>,
+    #[serde(rename = "whencreated")]
+    pub when_created: Option<i64>,
+    #[serde(rename = "isdeleted")]
+    pub is_deleted: Option<bool>,
+    // ADCS-specific properties
+    #[serde(rename = "certificateenrollmentflag")]
+    pub certificate_enrollment_flag: Option<i64>,
+    #[serde(rename = "certificatenameflag")]
+    pub certificate_name_flag: Option<i64>,
+    #[serde(rename = "ekus")]
+    pub ekus: Option<Vec<String>>,
+    #[serde(rename = "requiresmanagerapproval")]
+    pub requires_manager_approval: Option<bool>,
+    #[serde(rename = "validityperiod")]
+    pub validity_period: Option<String>,
+    #[serde(rename = "renewalperiod")]
+    pub renewal_period: Option<String>,
+    #[serde(rename = "nosecurityextension")]
+    pub no_security_extension: Option<bool>,
+    #[serde(rename = "enrolleesuppliessubject")]
+    pub enrollee_supplies_subject: Option<bool>,
+    #[serde(rename = "displayname")]
+    pub display_name: Option<String>,
+    #[serde(rename = "oid")]
+    pub oid: Option<String>,
+    #[serde(rename = "certificateapplicationpolicy")]
+    pub certificate_application_policy: Option<Vec<String>>,
+    #[serde(rename = "authorizedsignatures")]
+    pub authorized_signatures: Option<i64>,
+    #[serde(rename = "applicationpolicies")]
+    pub application_policies: Option<Vec<String>>,
+    #[serde(rename = "issuancepolicies")]
+    pub issuance_policies: Option<Vec<String>>,
+    #[serde(rename = "effectiveekus")]
+    pub effective_ekus: Option<Vec<String>>,
+    #[serde(rename = "subjectaltrequireupn")]
+    pub subject_alt_require_upn: Option<bool>,
+    #[serde(rename = "authenticationenabled")]
+    pub authentication_enabled: Option<bool>,
+    #[serde(rename = "schemaversion")]
+    pub schema_version: Option<i64>,
+}
+
+/// Extended properties for Enterprise CA
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+pub struct EnterpriseCAProperties {
+    pub domain: Option<String>,
+    pub name: Option<String>,
+    #[serde(rename = "distinguishedname")]
+    pub distinguished_name: Option<String>,
+    #[serde(rename = "domainsid")]
+    pub domain_sid: Option<String>,
+    #[serde(rename = "highvalue")]
+    pub high_value: Option<bool>,
+    #[serde(rename = "description")]
+    pub description: Option<String>,
+    #[serde(rename = "whencreated")]
+    pub when_created: Option<i64>,
+    #[serde(rename = "isdeleted")]
+    pub is_deleted: Option<bool>,
+    #[serde(rename = "caname")]
+    pub ca_name: Option<String>,
+    #[serde(rename = "dnsname")]
+    pub dns_name: Option<String>,
+    #[serde(rename = "certthumbprint")]
+    pub cert_thumbprint: Option<String>,
+    #[serde(rename = "certname")]
+    pub cert_name: Option<String>,
+    #[serde(rename = "hasbasicconstraints")]
+    pub has_basic_constraints: Option<bool>,
+    #[serde(rename = "basicconstraintpathlength")]
+    pub basic_constraint_path_length: Option<i64>,
+    #[serde(rename = "flags")]
+    pub flags: Option<i64>,
+}
+
+/// Extended properties for Root CA
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+pub struct RootCAProperties {
+    pub domain: Option<String>,
+    pub name: Option<String>,
+    #[serde(rename = "distinguishedname")]
+    pub distinguished_name: Option<String>,
+    #[serde(rename = "domainsid")]
+    pub domain_sid: Option<String>,
+    #[serde(rename = "highvalue")]
+    pub high_value: Option<bool>,
+    #[serde(rename = "description")]
+    pub description: Option<String>,
+    #[serde(rename = "whencreated")]
+    pub when_created: Option<i64>,
+    #[serde(rename = "isdeleted")]
+    pub is_deleted: Option<bool>,
+    #[serde(rename = "certthumbprint")]
+    pub cert_thumbprint: Option<String>,
+    #[serde(rename = "certname")]
+    pub cert_name: Option<String>,
+    #[serde(rename = "hasbasicconstraints")]
+    pub has_basic_constraints: Option<bool>,
+    #[serde(rename = "basicconstraintpathlength")]
+    pub basic_constraint_path_length: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+pub struct RootCAObject {
+    #[serde(rename = "ObjectIdentifier")]
+    pub object_identifier: String,
+    #[serde(rename = "Properties")]
+    pub properties: RootCAProperties,
+    #[serde(rename = "Aces")]
+    pub aces: Option<Vec<ACE>>,
+    #[serde(rename = "IsDeleted")]
+    pub is_deleted: bool,
+    #[serde(rename = "IsACLProtected")]
+    pub is_acl_protected: bool,
+    #[serde(rename = "ContainedBy")]
+    pub contained_by: Option<TypedPrincipal>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+pub struct AIACAObject {
+    #[serde(rename = "ObjectIdentifier")]
+    pub object_identifier: String,
+    #[serde(rename = "Properties")]
+    pub properties: AIACAProperties,
+    #[serde(rename = "Aces")]
+    pub aces: Option<Vec<ACE>>,
+    #[serde(rename = "IsDeleted")]
+    pub is_deleted: bool,
+    #[serde(rename = "IsACLProtected")]
+    pub is_acl_protected: bool,
+    #[serde(rename = "ContainedBy")]
+    pub contained_by: Option<TypedPrincipal>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+pub struct EnterpriseCAObject {
+    #[serde(rename = "ObjectIdentifier")]
+    pub object_identifier: String,
+    #[serde(rename = "Properties")]
+    pub properties: EnterpriseCAProperties,
+    #[serde(rename = "HostingComputer")]
+    pub hosting_computer: Option<String>,
+    #[serde(rename = "EnabledCertTemplates")]
+    pub enabled_cert_templates: Option<Vec<String>>,
+    #[serde(rename = "Aces")]
+    pub aces: Option<Vec<ACE>>,
+    #[serde(rename = "IsDeleted")]
+    pub is_deleted: bool,
+    #[serde(rename = "IsACLProtected")]
+    pub is_acl_protected: bool,
+    #[serde(rename = "ContainedBy")]
+    pub contained_by: Option<TypedPrincipal>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+pub struct NTAuthStoreObject {
+    #[serde(rename = "ObjectIdentifier")]
+    pub object_identifier: String,
+    #[serde(rename = "Properties")]
+    pub properties: NTAuthStoreProperties,
+    #[serde(rename = "CertThumbprints")]
+    pub cert_thumbprints: Option<Vec<String>>,
+    #[serde(rename = "Aces")]
+    pub aces: Option<Vec<ACE>>,
+    #[serde(rename = "IsDeleted")]
+    pub is_deleted: bool,
+    #[serde(rename = "IsACLProtected")]
+    pub is_acl_protected: bool,
+    #[serde(rename = "ContainedBy")]
+    pub contained_by: Option<TypedPrincipal>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+pub struct CertTemplateObject {
+    #[serde(rename = "ObjectIdentifier")]
+    pub object_identifier: String,
+    #[serde(rename = "Properties")]
+    pub properties: CertTemplateProperties,
+    #[serde(rename = "Aces")]
+    pub aces: Option<Vec<ACE>>,
+    #[serde(rename = "IsDeleted")]
+    pub is_deleted: bool,
+    #[serde(rename = "IsACLProtected")]
+    pub is_acl_protected: bool,
+    #[serde(rename = "ContainedBy")]
+    pub contained_by: Option<TypedPrincipal>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+pub struct IssuancePolicyObject {
+    #[serde(rename = "ObjectIdentifier")]
+    pub object_identifier: String,
+    #[serde(rename = "Properties")]
+    pub properties: IssuancePolicyProperties,
+    #[serde(rename = "GroupLink")]
+    pub group_link: Option<TypedPrincipal>,
     #[serde(rename = "Aces")]
     pub aces: Option<Vec<ACE>>,
     #[serde(rename = "IsDeleted")]

@@ -1,5 +1,6 @@
 use crate::types::ACE;
-use crate::ldap::client::parse_sid;
+use crate::ldap::client::{parse_sid, LdapClient};
+use std::collections::HashMap;
 
 // ── ACE Type Constants ──
 const ACE_TYPE_ACCESS_ALLOWED: u8 = 0x00;
@@ -397,7 +398,7 @@ pub struct SimplePrincipalResolver {
 impl SimplePrincipalResolver {
     pub fn new() -> Self {
         Self {
-            cache: std::collections::HashMap::new(),
+            cache: HashMap::new(),
         }
     }
 
@@ -411,4 +412,170 @@ impl SimplePrincipalResolver {
             .cloned()
             .unwrap_or_else(|| (sid.to_string(), "Unknown".to_string()))
     }
+}
+
+// ── Schema GUID Cache ──
+
+/// Cache of GUID → attribute/class name mappings from the Schema NC.
+/// Used to resolve ACE object type GUIDs to human-readable right names.
+pub struct GuidCache {
+    guid_to_name: HashMap<String, String>,
+}
+
+impl GuidCache {
+    pub fn new() -> Self {
+        let mut cache = Self { guid_to_name: HashMap::new() };
+
+        // Pre-populate with known BloodHound GUIDs (fallback if schema query fails)
+        cache.insert("00299570-246d-11d0-a768-00aa006e0529", "ForceChangePassword");
+        cache.insert("bf9679c0-0de6-11d0-a285-00aa003049e2", "WriteMember");
+        cache.insert("bc0ac240-79a9-11d0-9020-00c04fc2d4cf", "Membership");
+        cache.insert("3f78c3e5-f79a-46bd-a0b8-9d18116ddc79", "AllowedToAct");
+        cache.insert("f3a64788-5306-11d1-a9c5-0000f80367c1", "WriteSPN");
+        cache.insert("1131f6aa-9c07-11d1-f79f-00c04fc2dcd2", "GetChanges");
+        cache.insert("1131f6ad-9c07-11d1-f79f-00c04fc2dcd2", "GetChangesAll");
+        cache.insert("89e95b76-444d-4c62-991a-0facbeda640c", "GetChangesInFilteredSet");
+        cache.insert("4c164200-20c0-11d0-a768-00aa006e0529", "WriteAccountRestrictions");
+        cache.insert("f30e3bbe-9ff0-11d1-b603-0000f80367c1", "WriteGPLink");
+        cache.insert("5b47d60f-6090-40b2-9f37-2a4de88f3063", "AddKeyCredentialLink");
+        cache.insert("0e10c968-78fb-11d2-90d4-00c04f79dc55", "Enroll");
+        cache.insert("a05b8cc2-17bc-4802-a710-e7c15ab866a2", "AutoEnroll");
+        cache.insert("ea1dddc4-60ff-416e-8cc0-17cee534bce7", "PKINameFlag");
+        cache.insert("d15ef7d8-f226-46db-ae79-b34e560bd12c", "PKIEnrollmentFlag");
+
+        // LAPS GUIDs
+        cache.insert("28630ebc-41d5-11d1-a9c2-0000f80367c1", "ms-mcs-admpwd");
+        cache.insert("1a74a18c-cf62-45db-87c3-3c6e48e5ba79", "ms-laps-password");
+        cache.insert("d0cc6cb0-93f5-4359-99ba-0e7e6bcbf5b3", "ms-laps-encryptedpassword");
+        cache.insert("04a1b687-4fe1-46b1-a51f-89fbef4a9541", "ms-mcs-admpwd-read");
+
+        cache
+    }
+
+    fn insert(&mut self, guid: &str, name: &str) {
+        self.guid_to_name.insert(guid.to_lowercase(), name.to_lowercase());
+    }
+
+    /// Query the Schema NC from LDAP to build GUID cache dynamically.
+    /// Falls back to hardcoded values if query fails.
+    pub async fn build_from_schema(&mut self, client: &mut LdapClient) {
+        // Resolve Schema NC from rootDSE
+        let schema_nc = match client.search_under(
+            "", "(objectclass=*)", &["schemaNamingContext"], ldap3::Scope::Base,
+        ).await {
+            Ok(entries) => {
+                if let Some(entry) = entries.first() {
+                    crate::ldap::client::get_attr(entry, "schemaNamingContext").unwrap_or_default()
+                } else {
+                    log::warn!("No schemaNamingContext in rootDSE");
+                    return;
+                }
+            }
+            Err(e) => {
+                log::warn!("Failed to query rootDSE for schema NC: {}", e);
+                return;
+            }
+        };
+
+        if schema_nc.is_empty() {
+            log::warn!("Empty schemaNamingContext");
+            return;
+        }
+
+        log::info!("Building GUID cache from Schema NC: {}", schema_nc);
+
+        // Query all schema objects with GUIDs
+        let attrs = vec!["schemaIDGUID", "name", "lDAPDisplayName"];
+        match client.search_under(&schema_nc, "(schemaidguid=*)", &attrs, ldap3::Scope::Subtree).await {
+            Ok(entries) => {
+                for entry in &entries {
+                    if let Some(guid_bytes) = crate::ldap::client::get_attr(entry, "schemaIDGUID") {
+                        let guid = format_guid_bytes(guid_bytes.as_bytes());
+                        if guid.is_empty() { continue; }
+                        let name = crate::ldap::client::get_attr(entry, "lDAPDisplayName")
+                            .or_else(|| crate::ldap::client::get_attr(entry, "name"))
+                            .unwrap_or_default();
+                        if !name.is_empty() {
+                            self.guid_to_name.insert(guid.to_lowercase(), name.to_lowercase());
+                        }
+                    }
+                }
+                log::info!("GUID cache built: {} entries from schema", self.guid_to_name.len());
+            }
+            Err(e) => {
+                log::warn!("Failed to query schema NC: {}, using hardcoded GUIDs", e);
+            }
+        }
+    }
+
+    /// Resolve a GUID to a right name using the cache
+    #[allow(dead_code)]
+    pub fn resolve_right(&self, guid: &str) -> String {
+        resolve_extended_right_with_cache(guid, &self.guid_to_name)
+    }
+
+    /// Resolve a write property GUID to a right name
+    #[allow(dead_code)]
+    pub fn resolve_write(&self, guid: &str) -> String {
+        resolve_write_property_with_cache(guid, &self.guid_to_name)
+    }
+
+    /// Check if GUID is a LAPS-related attribute
+    #[allow(dead_code)]
+    pub fn is_laps(&self, guid: &str) -> bool {
+        let g = guid.to_lowercase();
+        if let Some(name) = self.guid_to_name.get(&g) {
+            name.contains("admpwd") || name.contains("laps-password") || name.contains("laps-encryptedpassword")
+        } else {
+            is_laps_guid(guid)
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.guid_to_name.len()
+    }
+}
+
+#[allow(dead_code)]
+fn resolve_extended_right_with_cache(guid: &str, _cache: &HashMap<String, String>) -> String {
+    let g = guid.to_lowercase();
+    // Check known extended rights first
+    match g.as_str() {
+        "00299570-246d-11d0-a768-00aa006e0529" => return "ForceChangePassword".to_string(),
+        "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2" => return "GetChanges".to_string(),
+        "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2" => return "GetChangesAll".to_string(),
+        "89e95b76-444d-4c62-991a-0facbeda640c" => return "GetChangesInFilteredSet".to_string(),
+        "0e10c968-78fb-11d2-90d4-00c04f79dc55" => return "Enroll".to_string(),
+        "a05b8cc2-17bc-4802-a710-e7c15ab866a2" => return "AutoEnroll".to_string(),
+        _ => {}
+    }
+    "AllExtendedRights".to_string()
+}
+
+#[allow(dead_code)]
+fn resolve_write_property_with_cache(guid: &str, cache: &HashMap<String, String>) -> String {
+    let g = guid.to_lowercase();
+    // Check known write property GUIDs first
+    match g.as_str() {
+        "bf9679c0-0de6-11d0-a285-00aa003049e2" => return "AddMember".to_string(),
+        "bc0ac240-79a9-11d0-9020-00c04fc2d4cf" => return "AddMember".to_string(),
+        "3f78c3e5-f79a-46bd-a0b8-9d18116ddc79" => return "AddAllowedToAct".to_string(),
+        "f3a64788-5306-11d1-a9c5-0000f80367c1" => return "WriteSPN".to_string(),
+        "4c164200-20c0-11d0-a768-00aa006e0529" => return "WriteAccountRestrictions".to_string(),
+        "f30e3bbe-9ff0-11d1-b603-0000f80367c1" => return "WriteGPLink".to_string(),
+        "5b47d60f-6090-40b2-9f37-2a4de88f3063" => return "AddKeyCredentialLink".to_string(),
+        "ea1dddc4-60ff-416e-8cc0-17cee534bce7" => return "WritePKINameFlag".to_string(),
+        "d15ef7d8-f226-46db-ae79-b34e560bd12c" => return "WritePKIEnrollmentFlag".to_string(),
+        _ => {}
+    }
+    // If in cache, use "Write{PropertyName}"
+    if let Some(name) = cache.get(&g) {
+        // Capitalize first letter
+        let mut chars = name.chars();
+        match chars.next() {
+            Some(c) => return format!("Write{}{}", c.to_uppercase(), chars.as_str()),
+            None => {}
+        }
+    }
+    "GenericWrite".to_string()
 }

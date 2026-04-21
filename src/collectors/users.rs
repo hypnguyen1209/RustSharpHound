@@ -34,7 +34,7 @@ impl UserCollector {
 fn build_user_attrs(methods: CollectionMethod) -> Vec<&'static str> {
     let mut attrs = vec![
         "objectSid", "objectGUID", "distinguishedName", "sAMAccountName",
-        "sAMAccountType", "isDeleted", "userAccountControl",
+        "sAMAccountType", "isDeleted", "userAccountControl", "objectClass",
     ];
 
     if methods.contains(CollectionMethod::ObjectProps) {
@@ -81,6 +81,11 @@ fn parse_user(
     let has_spn = !get_attr_multi(se, "servicePrincipalName").is_empty();
     let trusted_to_auth = (uac & 0x1000000) != 0;
 
+    // MSA/GMSA detection from objectClass
+    let object_classes = get_attr_multi(se, "objectClass");
+    let is_msa = object_classes.iter().any(|c| c.eq_ignore_ascii_case("msDS-ManagedServiceAccount"));
+    let is_gmsa = object_classes.iter().any(|c| c.eq_ignore_ascii_case("msDS-GroupManagedServiceAccount"));
+
     let mut props = UserProperties {
         domain: Some(domain.to_string()),
         name: Some(name),
@@ -98,6 +103,8 @@ fn parse_user(
         pwd_never_expires: Some(pwd_never_expires),
         has_spn: Some(has_spn),
         trusted_to_auth: Some(trusted_to_auth),
+        msa: Some(is_msa),
+        gmsa: Some(is_gmsa),
         ..Default::default()
     };
 

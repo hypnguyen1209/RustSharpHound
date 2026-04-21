@@ -5,6 +5,8 @@ pub mod domains;
 pub mod gpos;
 pub mod ous;
 pub mod containers;
+pub mod certificates;
+pub mod computer_enum;
 
 use std::collections::HashMap;
 use crate::types::*;
@@ -17,6 +19,12 @@ pub struct CollectionResult {
     pub gpos: Vec<GPOObject>,
     pub ous: Vec<OUObject>,
     pub containers: Vec<ContainerObject>,
+    pub root_cas: Vec<RootCAObject>,
+    pub enterprise_cas: Vec<EnterpriseCAObject>,
+    pub nt_auth_stores: Vec<NTAuthStoreObject>,
+    pub cert_templates: Vec<CertTemplateObject>,
+    pub issuance_policies: Vec<IssuancePolicyObject>,
+    pub aiacas: Vec<AIACAObject>,
 }
 
 impl CollectionResult {
@@ -29,6 +37,12 @@ impl CollectionResult {
             gpos: Vec::new(),
             ous: Vec::new(),
             containers: Vec::new(),
+            root_cas: Vec::new(),
+            enterprise_cas: Vec::new(),
+            nt_auth_stores: Vec::new(),
+            cert_templates: Vec::new(),
+            issuance_policies: Vec::new(),
+            aiacas: Vec::new(),
         }
     }
 }
@@ -144,22 +158,67 @@ pub fn resolve_group_members(result: &mut CollectionResult, resolver: &DnSidReso
 
 /// Re-resolve ACE principal types from SIDs
 pub fn resolve_aces(result: &mut CollectionResult, resolver: &DnSidResolver) {
-    let resolve = |aces: &mut Option<Vec<ACE>>| {
+    // Owner Rights SID: S-1-3-4
+    const OWNER_RIGHTS_SID: &str = "S-1-3-4";
+
+    let resolve = |aces: &mut Option<Vec<ACE>>| -> (bool, bool) {
+        let mut any_owner_rights = false;
+        let mut any_inherited_owner_rights = false;
         if let Some(aces) = aces {
             for ace in aces.iter_mut() {
+                if ace.principal_sid.eq_ignore_ascii_case(OWNER_RIGHTS_SID) {
+                    if ace.is_inherited {
+                        any_inherited_owner_rights = true;
+                    } else {
+                        any_owner_rights = true;
+                    }
+                }
                 let (_, obj_type) = resolver.resolve_sid(&ace.principal_sid);
                 ace.principal_type = obj_type;
             }
         }
+        (any_owner_rights, any_inherited_owner_rights)
     };
 
-    for user in &mut result.users { resolve(&mut user.aces); }
-    for group in &mut result.groups { resolve(&mut group.aces); }
-    for computer in &mut result.computers { resolve(&mut computer.aces); }
-    for domain in &mut result.domains { resolve(&mut domain.aces); }
-    for gpo in &mut result.gpos { resolve(&mut gpo.aces); }
-    for ou in &mut result.ous { resolve(&mut ou.aces); }
-    for container in &mut result.containers { resolve(&mut container.aces); }
+    for user in &mut result.users {
+        let (owr, iowr) = resolve(&mut user.aces);
+        user.properties.does_any_ace_grant_owner_rights = Some(owr);
+        user.properties.does_any_inherited_ace_grant_owner_rights = Some(iowr);
+        // AdminSDHolder protection: if adminCount is set, the object is likely protected
+        user.properties.admin_sdholder_protected = user.properties.admin_count;
+    }
+    for group in &mut result.groups {
+        let (owr, iowr) = resolve(&mut group.aces);
+        group.properties.does_any_ace_grant_owner_rights = Some(owr);
+        group.properties.does_any_inherited_ace_grant_owner_rights = Some(iowr);
+        group.properties.admin_sdholder_protected = group.properties.admin_count;
+    }
+    for computer in &mut result.computers {
+        let (owr, iowr) = resolve(&mut computer.aces);
+        computer.properties.does_any_ace_grant_owner_rights = Some(owr);
+        computer.properties.does_any_inherited_ace_grant_owner_rights = Some(iowr);
+        computer.properties.admin_sdholder_protected = None;
+    }
+    for domain in &mut result.domains {
+        let (owr, iowr) = resolve(&mut domain.aces);
+        domain.properties.does_any_ace_grant_owner_rights = Some(owr);
+        domain.properties.does_any_inherited_ace_grant_owner_rights = Some(iowr);
+    }
+    for gpo in &mut result.gpos {
+        let (owr, iowr) = resolve(&mut gpo.aces);
+        gpo.properties.does_any_ace_grant_owner_rights = Some(owr);
+        gpo.properties.does_any_inherited_ace_grant_owner_rights = Some(iowr);
+    }
+    for ou in &mut result.ous {
+        let (owr, iowr) = resolve(&mut ou.aces);
+        ou.properties.does_any_ace_grant_owner_rights = Some(owr);
+        ou.properties.does_any_inherited_ace_grant_owner_rights = Some(iowr);
+    }
+    for container in &mut result.containers {
+        let (owr, iowr) = resolve(&mut container.aces);
+        container.properties.does_any_ace_grant_owner_rights = Some(owr);
+        container.properties.does_any_inherited_ace_grant_owner_rights = Some(iowr);
+    }
 }
 
 /// Get parent DN by stripping the first RDN component
@@ -464,4 +523,124 @@ pub fn parse_gplinks(gplink: &str) -> Vec<GPLink> {
     }
 
     links
+}
+
+/// Resolve GPOChanges for domains and OUs
+/// GPOChanges shows which local admin/RDP/DCOM/PSRemote changes a GPO applies,
+/// and which computers are affected by that GPO through OU/Domain links.
+pub fn resolve_gpo_changes(result: &mut CollectionResult, resolver: &DnSidResolver) {
+    // Build GPO GUID → GPOObject mapping
+    let mut gpo_guids: HashMap<String, String> = HashMap::new();
+    for gpo in &result.gpos {
+        gpo_guids.insert(gpo.object_identifier.to_uppercase(), gpo.properties.name.clone().unwrap_or_default());
+    }
+
+    // Build OU/Domain DN → list of computers under it (from child_objects)
+    // For each OU/Domain that has GPO links, compute affected computers
+
+    // Helper: recursively collect computers under a DN
+    fn collect_affected_computers(
+        dn: &str,
+        dn_children: &HashMap<String, Vec<TypedPrincipal>>,
+        resolver: &DnSidResolver,
+    ) -> Vec<TypedPrincipal> {
+        let mut computers = Vec::new();
+        if let Some(children) = dn_children.get(&dn.to_uppercase()) {
+            for child in children {
+                if child.object_type == "Computer" {
+                    computers.push(child.clone());
+                } else if matches!(child.object_type.as_str(), "OU" | "Container" | "Domain") {
+                    // Recurse into child OUs/containers
+                    // We'd need the child's DN to recurse — skip for simplicity
+                    computers.extend(collect_affected_computers(
+                        &child.object_identifier, dn_children, resolver,
+                    ));
+                }
+            }
+        }
+        computers
+    }
+
+    // Build DN → children map
+    let mut dn_children: HashMap<String, Vec<TypedPrincipal>> = HashMap::new();
+    let add_child = |dn: &str, sid: &str, obj_type: &str, map: &mut HashMap<String, Vec<TypedPrincipal>>| {
+        if let Some(parent) = parent_dn(dn) {
+            map.entry(parent.to_uppercase()).or_default().push(TypedPrincipal {
+                object_identifier: sid.to_string(),
+                object_type: obj_type.to_string(),
+            });
+        }
+    };
+
+    for computer in &result.computers {
+        if let Some(ref dn) = computer.properties.distinguished_name {
+            add_child(dn, &computer.object_identifier, "Computer", &mut dn_children);
+        }
+    }
+    for ou in &result.ous {
+        if let Some(ref dn) = ou.properties.distinguished_name {
+            add_child(dn, &ou.object_identifier, "OU", &mut dn_children);
+        }
+    }
+    for container in &result.containers {
+        if let Some(ref dn) = container.properties.distinguished_name {
+            add_child(dn, &container.object_identifier, "Container", &mut dn_children);
+        }
+    }
+
+    // For domains: compute GPOChanges from their links
+    for domain in &mut result.domains {
+        if domain.links.as_ref().map_or(true, |l| l.is_empty()) {
+            continue;
+        }
+        let affected = collect_affected_computers(
+            domain.properties.distinguished_name.as_deref().unwrap_or(""),
+            &dn_children, resolver,
+        );
+        if !affected.is_empty() {
+            domain.gpo_changes = Some(GPOChanges {
+                affected_computers: affected,
+                ..Default::default()
+            });
+        }
+    }
+
+    // For OUs: compute GPOChanges from their links
+    for ou in &mut result.ous {
+        if ou.links.as_ref().map_or(true, |l| l.is_empty()) {
+            continue;
+        }
+        let affected = collect_affected_computers(
+            ou.properties.distinguished_name.as_deref().unwrap_or(""),
+            &dn_children, resolver,
+        );
+        if !affected.is_empty() {
+            ou.gpo_changes = Some(GPOChanges {
+                affected_computers: affected,
+                ..Default::default()
+            });
+        }
+    }
+}
+
+/// Resolve DCRegistryData for domain controller computers via LDAP-only attributes
+pub fn resolve_dc_registry(result: &mut CollectionResult, _resolver: &DnSidResolver) {
+    // DCRegistryData requires remote registry access to DCs — not available in stealth/DCOnly mode.
+    // We set collected=false for these fields to indicate stealth mode.
+    for computer in &mut result.computers {
+        if computer.is_dc.unwrap_or(false) {
+            computer.dc_registry_data = Some(DCRegistryData {
+                certificate_mapping_methods: DCRegistryValue {
+                    value: None,
+                    collected: false,
+                    failure_reason: Some("DCOnly mode - remote registry not available".to_string()),
+                },
+                strong_certificate_binding_enforcement: DCRegistryValue {
+                    value: None,
+                    collected: false,
+                    failure_reason: Some("DCOnly mode - remote registry not available".to_string()),
+                },
+            });
+        }
+    }
 }

@@ -1,6 +1,6 @@
 use crate::acl::parser::{parse_security_descriptor, SimplePrincipalResolver};
 use crate::ldap::client::*;
-use crate::ldap::obfuscator::filter_computers;
+use crate::ldap::obfuscator::filter_computers_no_msa;
 use crate::ldap::SearchEntry;
 use crate::types::*;
 
@@ -12,7 +12,7 @@ impl ComputerCollector {
         resolver: &SimplePrincipalResolver,
         methods: CollectionMethod,
     ) -> Result<Vec<ComputerObject>, Box<dyn std::error::Error>> {
-        let filter = filter_computers(false);
+        let filter = filter_computers_no_msa(false);
         let attrs = build_computer_attrs(methods);
 
         let entries = client.paged_search(&filter, &attrs).await?;
@@ -43,6 +43,8 @@ fn build_computer_attrs(methods: CollectionMethod) -> Vec<&'static str> {
             "operatingSystem", "pwdLastSet", "lastLogon", "lastLogonTimestamp",
             "servicePrincipalName", "allowedToDelegateTo", "whenCreated",
             "description", "sIDHistory",
+            // LAPS attributes (check existence only, never read values)
+            "ms-Mcs-AdmPwdExpirationTime", "msLAPS-PasswordExpirationTime",
         ]);
     }
 
@@ -185,7 +187,7 @@ fn parse_computer(
         user_rights: None,
         is_dc: Some(is_dc),
         domain_sid: Some(domain_sid.to_string()),
-        status: None,
+        status: Some("DCOnly".to_string()),
         aces,
         is_deleted,
         is_acl_protected,

@@ -72,6 +72,7 @@ fn parse_container(
         blocks_inheritance: None,
         is_acl_protected_prop: None,
         is_deleted: Some(is_deleted),
+        ..Default::default()
     };
 
     // ACL processing

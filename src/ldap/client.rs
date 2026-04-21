@@ -73,7 +73,7 @@ impl LdapClient {
             .unwrap_or_else(|| "unknown".to_string());
 
         let search_base = args.distinguished_name.clone().unwrap_or_else(|| {
-            Self::domain_to_dn(&domain)
+            domain_to_dn(&domain)
         });
 
         let domain_sid = Self::fetch_domain_sid(&mut ldap, &search_base).await
@@ -106,13 +106,6 @@ impl LdapClient {
         se.attrs.iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("dnshostname"))
             .and_then(|(_, v)| v.first().cloned())
-    }
-
-    fn domain_to_dn(domain: &str) -> String {
-        domain.split('.')
-            .map(|part| format!("DC={}", part))
-            .collect::<Vec<_>>()
-            .join(",")
     }
 
     async fn fetch_domain_sid(ldap: &mut Ldap, search_base: &str) -> Result<String, LdapError> {
@@ -395,4 +388,11 @@ pub fn resolve_type_from_sam_account_type(sat: i64) -> &'static str {
         805306369 => "Computer",
         _ => "Unknown",
     }
+}
+
+pub fn domain_to_dn(domain: &str) -> String {
+    domain.split('.')
+        .map(|part| format!("DC={}", part))
+        .collect::<Vec<_>>()
+        .join(",")
 }

@@ -79,6 +79,7 @@ fn parse_ou(
         when_created: get_attr(se, "whenCreated").and_then(|s| parse_timestamp(&s)),
         blocks_inheritance: Some(blocks_inheritance),
         is_deleted: Some(is_deleted),
+        ..Default::default()
     };
 
     // Parse GP Links

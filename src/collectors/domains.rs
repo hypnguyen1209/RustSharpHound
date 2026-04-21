@@ -6,6 +6,13 @@ use crate::types::*;
 
 pub struct DomainCollector;
 
+/// AdminSDHolder ACL hash result
+#[allow(dead_code)]
+pub struct AdminSDHolderResult {
+    pub aces: Vec<crate::types::ACE>,
+    pub is_protected: bool,
+}
+
 impl DomainCollector {
     pub async fn collect(
         client: &mut LdapClient,
@@ -21,6 +28,13 @@ impl DomainCollector {
 
         let domain = client.domain().to_uppercase();
         let domain_sid = client.domain_sid().to_string();
+
+        // Query AdminSDHolder for protection detection
+        let _admin_sdholder = if methods.contains(CollectionMethod::ACL) {
+            collect_admin_sdholder(client, &domain_sid, resolver).await.ok()
+        } else {
+            None
+        };
 
         let mut domains = Vec::new();
         for entry in &entries {
@@ -39,6 +53,37 @@ impl DomainCollector {
     }
 }
 
+/// Query cn=AdminSDHolder,cn=System,{domain_dn} for its ACL
+/// Used to detect which principals are protected by AdminSDHolder
+async fn collect_admin_sdholder(
+    client: &mut LdapClient,
+    _domain_sid: &str,
+    resolver: &SimplePrincipalResolver,
+) -> Result<AdminSDHolderResult, Box<dyn std::error::Error>> {
+    let admin_dn = format!("cn=adminsdholder,cn=system,{}",
+        crate::ldap::client::domain_to_dn(client.domain()));
+
+    let entries = client.search_under(
+        &admin_dn,
+        "(objectclass=*)",
+        &["nTSecurityDescriptor"],
+        ldap3::Scope::Base,
+    ).await?;
+
+    if let Some(entry) = entries.first() {
+        if let Some(sd_bytes) = get_attr_multi(entry, "nTSecurityDescriptor").first() {
+            let (aces, _, is_protected) = parse_security_descriptor(
+                sd_bytes.as_bytes(),
+                &|sid| resolver.resolve(sid),
+            );
+            log::info!("AdminSDHolder: {} ACEs, protected={}", aces.len(), is_protected);
+            return Ok(AdminSDHolderResult { aces, is_protected });
+        }
+    }
+
+    Err("AdminSDHolder not found or no SD".into())
+}
+
 fn build_domain_attrs(methods: CollectionMethod) -> Vec<&'static str> {
     let mut attrs = vec![
         "objectSid", "objectGUID", "distinguishedName",
@@ -48,6 +93,10 @@ fn build_domain_attrs(methods: CollectionMethod) -> Vec<&'static str> {
     if methods.contains(CollectionMethod::ObjectProps) {
         attrs.extend_from_slice(&[
             "msDS-Behavior-Version", "whenCreated",
+            // Password policy
+            "minPwdAge", "maxPwdAge", "minPwdLength", "pwdHistoryLength",
+            "pwdProperties", "lockOutDuration", "lockOutObservationWindow",
+            "lockOutThreshold", "ms-DS-MachineAccountQuota",
         ]);
     }
 
@@ -117,6 +166,9 @@ fn parse_domain(
             5 => "Windows 2012".to_string(),
             6 => "Windows 2012 R2".to_string(),
             7 => "Windows 2016".to_string(),
+            8 => "Windows 2019".to_string(),
+            9 => "Windows 2022".to_string(),
+            10 => "Windows 2025".to_string(),
             _ => format!("Unknown ({})", v),
         });
 
@@ -130,6 +182,17 @@ fn parse_domain(
         functional_level,
         when_created: get_attr(se, "whenCreated").and_then(|s| parse_timestamp(&s)),
         collected: Some(true),
+        // Password policy
+        machine_account_quota: get_attr_int(se, "ms-DS-MachineAccountQuota"),
+        min_pwd_length: get_attr_int(se, "minPwdLength"),
+        pwd_properties: get_attr_int(se, "pwdProperties"),
+        pwd_history_length: get_attr_int(se, "pwdHistoryLength"),
+        lockout_threshold: get_attr_int(se, "lockOutThreshold"),
+        min_pwd_age: get_attr_int(se, "minPwdAge"),
+        max_pwd_age: get_attr_int(se, "maxPwdAge"),
+        lockout_duration: get_attr_int(se, "lockOutDuration"),
+        lockout_observation_window: get_attr_int(se, "lockOutObservationWindow"),
+        ..Default::default()
     };
 
     // ACL processing

@@ -34,7 +34,7 @@ impl GPOCollector {
 fn build_gpo_attrs(methods: CollectionMethod) -> Vec<&'static str> {
     let mut attrs = vec![
         "objectGUID", "distinguishedName", "displayName",
-        "name", "isDeleted", "gPCFileSysPath",
+        "name", "isDeleted", "gPCFileSysPath", "description", "flags",
     ];
 
     if methods.contains(CollectionMethod::ObjectProps) {
@@ -67,6 +67,16 @@ fn parse_gpo(
 
     let name = format!("{}@{}", display_name.to_uppercase(), domain);
 
+    // GPO status from flags attribute
+    let gpo_flags = get_attr_int(se, "flags").unwrap_or(0);
+    let gpo_status = match gpo_flags {
+        0 => "ENABLED".to_string(),
+        1 => "COMPUTER_SETTINGS_DISABLED".to_string(),
+        2 => "USER_SETTINGS_DISABLED".to_string(),
+        3 => "ALL_SETTINGS_DISABLED".to_string(),
+        _ => format!("UNKNOWN({})", gpo_flags),
+    };
+
     let props = GPOProperties {
         domain: Some(domain.to_string()),
         name: Some(name),
@@ -77,6 +87,8 @@ fn parse_gpo(
         gpc_path,
         when_created: get_attr(se, "whenCreated").and_then(|s| parse_timestamp(&s)),
         is_deleted: Some(is_deleted),
+        gpo_status: Some(gpo_status),
+        ..Default::default()
     };
 
     // ACL processing

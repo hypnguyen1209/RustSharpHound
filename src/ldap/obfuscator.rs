@@ -399,6 +399,7 @@ pub fn filter_groups(obfuscate: bool) -> String {
     if obfuscate { obfuscate_filter(raw) } else { raw.to_string() }
 }
 
+#[allow(dead_code)]
 pub fn filter_computers(obfuscate: bool) -> String {
     let raw = "(samaccounttype=805306369)";
     if obfuscate { obfuscate_filter(raw) } else { raw.to_string() }
@@ -447,9 +448,28 @@ pub fn filter_configuration(obfuscate: bool) -> String {
     if obfuscate { obfuscate_filter(raw) } else { raw.to_string() }
 }
 
-#[allow(dead_code)]
 pub fn filter_cert_templates(obfuscate: bool) -> String {
     let raw = "(objectclass=pKICertificateTemplate)";
+    if obfuscate { obfuscate_filter(raw) } else { raw.to_string() }
+}
+
+pub fn filter_root_ca(obfuscate: bool) -> String {
+    let raw = "(&(objectclass=certificationAuthority)(cn=*))";
+    if obfuscate { obfuscate_filter(raw) } else { raw.to_string() }
+}
+
+pub fn filter_enterprise_ca(obfuscate: bool) -> String {
+    let raw = "(objectclass=pKIEnrollmentService)";
+    if obfuscate { obfuscate_filter(raw) } else { raw.to_string() }
+}
+
+pub fn filter_nt_auth_store(obfuscate: bool) -> String {
+    let raw = "(&(objectclass=certificationAuthority)(cn=NTAuthCertificates))";
+    if obfuscate { obfuscate_filter(raw) } else { raw.to_string() }
+}
+
+pub fn filter_issuance_policy(obfuscate: bool) -> String {
+    let raw = "(objectclass=msPKI-Enterprise-Oid)";
     if obfuscate { obfuscate_filter(raw) } else { raw.to_string() }
 }
 

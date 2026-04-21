@@ -11,6 +11,7 @@ use cli::Args;
 use collectors::*;
 use ldap::LdapClient;
 use output::OutputWriter;
+use types::CollectionMethod;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -105,6 +106,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // ══════════════════════════════════════════════════════
+    // Build GUID cache from Schema NC for ACL resolution
+    // ══════════════════════════════════════════════════════
+    println!("[*] Building Schema GUID cache...");
+    let mut guid_cache = acl::parser::GuidCache::new();
+    guid_cache.build_from_schema(&mut client).await;
+    println!("[+] GUID cache: {} entries", guid_cache.len());
+    let _guid_cache = guid_cache; // Available for future ACL resolution enhancement
+
+    // ══════════════════════════════════════════════════════
     // Pass 1: Collect raw objects (resolver is empty)
     // ══════════════════════════════════════════════════════
     let mut result = CollectionResult::new();
@@ -173,8 +183,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(e) => println!("[-] Container collection error: {}", e),
     }
 
+    println!("[*] Collecting certificate objects...");
+    match certificates::CertCollector::collect(&mut client, &empty_resolver, methods).await {
+        Ok(data) => {
+            println!("[+] Collected {} Root CAs, {} Enterprise CAs, {} NTAuthStores, {} CertTemplates, {} IssuancePolicies, {} AIACAs",
+                data.root_cas.len(), data.enterprise_cas.len(), data.nt_auth_stores.len(),
+                data.cert_templates.len(), data.issuance_policies.len(), data.aiacas.len());
+            result.root_cas = data.root_cas;
+            result.enterprise_cas = data.enterprise_cas;
+            result.nt_auth_stores = data.nt_auth_stores;
+            result.cert_templates = data.cert_templates;
+            result.issuance_policies = data.issuance_policies;
+            result.aiacas = data.aiacas;
+        }
+        Err(e) => println!("[-] Certificate collection error: {}", e),
+    }
+
     // ══════════════════════════════════════════════════════
     // Pass 2: Build resolver and fix cross-references
+    // Done BEFORE computer enumeration so LDAP can be closed early
     // ══════════════════════════════════════════════════════
     println!();
     println!("[*] Resolving cross-references (Pass 2)...");
@@ -188,8 +215,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     resolve_spn_targets(&mut result, &dn_resolver);
     resolve_sid_history(&mut result, &dn_resolver);
     resolve_allowed_to_act(&mut result, &dn_resolver);
+    resolve_gpo_changes(&mut result, &dn_resolver);
+    resolve_dc_registry(&mut result, &dn_resolver);
 
     println!("[+] Cross-reference resolution complete");
+
+    // Close LDAP connection early — no more LDAP queries needed
+    client.disconnect().await?;
+    println!("[+] LDAP connection closed");
+
+    // ══════════════════════════════════════════════════════
+    // Computer Enumeration (Sessions, Local Groups, Port Scan)
+    // Only runs when -c All or specific computer methods are set
+    // Runs AFTER LDAP disconnect to avoid connection timeout
+    // ══════════════════════════════════════════════════════
+    let needs_computer_enum = methods.contains(CollectionMethod::Session)
+        || methods.contains(CollectionMethod::LoggedOn)
+        || methods.contains(CollectionMethod::LocalAdmin)
+        || methods.contains(CollectionMethod::RDP)
+        || methods.contains(CollectionMethod::DCOM)
+        || methods.contains(CollectionMethod::PSRemote);
+
+    if needs_computer_enum && !result.computers.is_empty() {
+        println!();
+        computer_enum::ComputerEnumerator::enumerate(
+            &mut result.computers, methods, &args,
+        ).await;
+    }
 
     // Write output
     println!();
@@ -212,16 +264,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Summary
     println!();
     println!("[+] Collection complete:");
-    println!("    Users:      {}", result.users.len());
-    println!("    Groups:     {}", result.groups.len());
-    println!("    Computers:  {}", result.computers.len());
-    println!("    Domains:    {}", result.domains.len());
-    println!("    GPOs:       {}", result.gpos.len());
-    println!("    OUs:        {}", result.ous.len());
-    println!("    Containers: {}", result.containers.len());
-
-    // Disconnect
-    client.disconnect().await?;
+    println!("    Users:              {}", result.users.len());
+    println!("    Groups:             {}", result.groups.len());
+    println!("    Computers:          {}", result.computers.len());
+    println!("    Domains:            {}", result.domains.len());
+    println!("    GPOs:               {}", result.gpos.len());
+    println!("    OUs:                {}", result.ous.len());
+    println!("    Containers:         {}", result.containers.len());
+    println!("    Root CAs:           {}", result.root_cas.len());
+    println!("    Enterprise CAs:     {}", result.enterprise_cas.len());
+    println!("    NTAuthStores:       {}", result.nt_auth_stores.len());
+    println!("    Cert Templates:     {}", result.cert_templates.len());
+    println!("    Issuance Policies:  {}", result.issuance_policies.len());
+    println!("    AIACAs:             {}", result.aiacas.len());
 
     Ok(())
 }
