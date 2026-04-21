@@ -1,6 +1,6 @@
 [package]
 name = "rust-sharphound"
-version = "1.0.0"
+version = "2.0.0"
 edition = "2021"
 description = "BloodHound AD Collector - Rust rewrite with LDAP query obfuscation"
 

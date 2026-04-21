@@ -104,7 +104,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    // Phase 1: Collect basic data for principal resolution
+    // ══════════════════════════════════════════════════════
+    // Pass 1: Collect raw objects (resolver is empty)
+    // ══════════════════════════════════════════════════════
     let mut result = CollectionResult::new();
     let empty_resolver = acl::parser::SimplePrincipalResolver::new();
 
@@ -171,6 +173,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(e) => println!("[-] Container collection error: {}", e),
     }
 
+    // ══════════════════════════════════════════════════════
+    // Pass 2: Build resolver and fix cross-references
+    // ══════════════════════════════════════════════════════
+    println!();
+    println!("[*] Resolving cross-references (Pass 2)...");
+
+    let dn_resolver = build_dn_resolver(&result);
+
+    resolve_group_members(&mut result, &dn_resolver);
+    resolve_aces(&mut result, &dn_resolver);
+    resolve_contained_by(&mut result, &dn_resolver);
+    resolve_child_objects(&mut result, &dn_resolver);
+    resolve_spn_targets(&mut result, &dn_resolver);
+    resolve_sid_history(&mut result, &dn_resolver);
+    resolve_allowed_to_act(&mut result, &dn_resolver);
+
+    println!("[+] Cross-reference resolution complete");
+
     // Write output
     println!();
     println!("[*] Writing output...");
@@ -178,6 +198,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &args.output_directory,
         args.no_zip,
         args.zip_password.clone(),
+        args.pretty_print,
     );
 
     let files = writer.write_all(&result, methods)?;

@@ -13,8 +13,8 @@ pub struct BHMeta {
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct BHOutput<T: Serialize> {
-    pub meta: BHMeta,
     pub data: Vec<T>,
+    pub meta: BHMeta,
 }
 
 // ── Common Structures ──

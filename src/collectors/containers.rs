@@ -34,6 +34,7 @@ impl ContainerCollector {
 fn build_container_attrs(methods: CollectionMethod) -> Vec<&'static str> {
     let mut attrs = vec![
         "objectGUID", "distinguishedName", "name", "isDeleted",
+        "description", "whenCreated",
     ];
 
     if methods.contains(CollectionMethod::ACL) {

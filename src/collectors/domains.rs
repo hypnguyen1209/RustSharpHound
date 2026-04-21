@@ -42,7 +42,7 @@ impl DomainCollector {
 fn build_domain_attrs(methods: CollectionMethod) -> Vec<&'static str> {
     let mut attrs = vec![
         "objectSid", "objectGUID", "distinguishedName",
-        "name", "isDeleted",
+        "name", "isDeleted", "gPLink",
     ];
 
     if methods.contains(CollectionMethod::ObjectProps) {
@@ -69,6 +69,7 @@ async fn collect_trusts(client: &mut LdapClient) -> Result<Vec<DomainTrust>, Box
     let mut trusts = Vec::new();
 
     for entry in entries {
+        let trust_attrs = get_attr_int(&entry, "trustAttributes").unwrap_or(0);
         let trust = DomainTrust {
             target_domain_sid: get_attr(&entry, "securityIdentifier")
                 .map(|s| parse_sid(s.as_bytes()))
@@ -82,8 +83,8 @@ async fn collect_trusts(client: &mut LdapClient) -> Result<Vec<DomainTrust>, Box
             trust_type: DomainTrust::resolve_trust_type(
                 get_attr_int(&entry, "trustType").unwrap_or(0) as i32
             ),
-            is_transitive: true,
-            sid_filtering_enabled: false,
+            is_transitive: (trust_attrs & 0x00000001) == 0,
+            sid_filtering_enabled: (trust_attrs & 0x00000004) != 0,
         };
         trusts.push(trust);
     }
@@ -146,11 +147,15 @@ fn parse_domain(
         (None, None, false)
     };
 
+    // Parse GPO links from gPLink attribute
+    let links = get_attr(se, "gPLink")
+        .map(|gplink| super::parse_gplinks(&gplink));
+
     DomainObject {
         object_identifier: sid,
         properties: props,
         trusts: None,
-        links: None,
+        links,
         gpo_changes: None,
         child_objects: None,
         aces,

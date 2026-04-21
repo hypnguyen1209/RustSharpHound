@@ -35,17 +35,20 @@ fn build_computer_attrs(methods: CollectionMethod) -> Vec<&'static str> {
     let mut attrs = vec![
         "objectSid", "objectGUID", "distinguishedName", "sAMAccountName",
         "sAMAccountType", "dnsHostName", "isDeleted", "userAccountControl",
+        "primaryGroupID",
     ];
 
     if methods.contains(CollectionMethod::ObjectProps) {
         attrs.extend_from_slice(&[
-            "operatingSystem", "pwdLastSet", "lastLogonTimestamp",
+            "operatingSystem", "pwdLastSet", "lastLogon", "lastLogonTimestamp",
             "servicePrincipalName", "allowedToDelegateTo", "whenCreated",
+            "description", "sIDHistory",
         ]);
     }
 
     if methods.contains(CollectionMethod::ACL) {
         attrs.push("nTSecurityDescriptor");
+        attrs.push("msDS-AllowedToActOnBehalfOfOtherIdentity");
     }
 
     attrs
@@ -146,14 +149,35 @@ fn parse_computer(
         (None, None, false)
     };
 
+    // AllowedToAct (RBCD) from msDS-AllowedToActOnBehalfOfOtherIdentity
+    let allowed_to_act = if methods.contains(CollectionMethod::ACL) {
+        if let Some(rbcd_bytes) = get_attr_multi(se, "msDS-AllowedToActOnBehalfOfOtherIdentity").first() {
+            let (rbcd_aces, _, _) = parse_security_descriptor(
+                rbcd_bytes.as_bytes(),
+                &|sid| resolver.resolve(sid),
+            );
+            let principals: Vec<TypedPrincipal> = rbcd_aces.iter().map(|ace| {
+                TypedPrincipal {
+                    object_identifier: ace.principal_sid.clone(),
+                    object_type: ace.principal_type.clone(),
+                }
+            }).collect();
+            if principals.is_empty() { None } else { Some(principals) }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     ComputerObject {
         object_identifier: sid,
         properties: props,
         primary_group_sid,
         allowed_to_delegate,
-        allowed_to_act: None,
+        allowed_to_act,
         dump_smsa_password: None,
-        has_sid_history: None,
+        has_sid_history: None, // Will be resolved in Pass 2
         sessions: None,
         privileged_sessions: None,
         registry_sessions: None,

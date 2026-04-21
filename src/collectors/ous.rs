@@ -83,7 +83,7 @@ fn parse_ou(
 
     // Parse GP Links
     let links = get_attr(se, "gPLink")
-        .map(|gplink| parse_gplinks(&gplink));
+        .map(|gplink| super::parse_gplinks(&gplink));
 
     // ACL processing
     let (aces, _owner, is_acl_protected) = if methods.contains(CollectionMethod::ACL) {
@@ -111,44 +111,4 @@ fn parse_ou(
         is_acl_protected,
         contained_by: None,
     }
-}
-
-/// Parse gPLink attribute format: [LDAP://GUID;options][LDAP://GUID;options]
-/// Returns Vec<GPLink> with IsEnforced parsed from options (bit 2 = enforced)
-fn parse_gplinks(gplink: &str) -> Vec<GPLink> {
-    let mut links = Vec::new();
-    let trimmed = gplink.trim();
-    let mut current = String::new();
-    let mut in_bracket = false;
-
-    for ch in trimmed.chars() {
-        if ch == '[' {
-            in_bracket = true;
-            current.clear();
-        } else if ch == ']' {
-            in_bracket = false;
-            if !current.is_empty() {
-                let parts: Vec<&str> = current.split(';').collect();
-                let guid_raw = parts.first().unwrap_or(&"").trim();
-                // Strip LDAP:// prefix if present
-                let guid = guid_raw
-                    .strip_prefix("LDAP://")
-                    .unwrap_or(guid_raw)
-                    .to_uppercase();
-                let options: i32 = parts
-                    .get(1)
-                    .and_then(|o| o.trim().parse().ok())
-                    .unwrap_or(0);
-                let is_enforced = (options & 2) != 0;
-                links.push(GPLink {
-                    guid,
-                    is_enforced,
-                });
-            }
-        } else if in_bracket {
-            current.push(ch);
-        }
-    }
-
-    links
 }

@@ -2,6 +2,7 @@ use serde::Serialize;
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
+use zip::unstable::write::FileOptionsExt;
 
 use crate::types::*;
 
@@ -11,16 +12,18 @@ pub struct OutputWriter {
     output_dir: PathBuf,
     no_zip: bool,
     zip_password: Option<String>,
+    pretty_print: bool,
     #[allow(dead_code)]
     collector_version: String,
 }
 
 impl OutputWriter {
-    pub fn new(output_dir: &str, no_zip: bool, zip_password: Option<String>) -> Self {
+    pub fn new(output_dir: &str, no_zip: bool, zip_password: Option<String>, pretty_print: bool) -> Self {
         Self {
             output_dir: PathBuf::from(output_dir),
             no_zip,
             zip_password,
+            pretty_print,
             collector_version: env!("CARGO_PKG_VERSION").to_string(),
         }
     }
@@ -102,7 +105,11 @@ impl OutputWriter {
         };
 
         let mut file = fs::File::create(&path)?;
-        let json = serde_json::to_string(&output)?;
+        let json = if self.pretty_print {
+            serde_json::to_string_pretty(&output)?
+        } else {
+            serde_json::to_string(&output)?
+        };
         file.write_all(json.as_bytes())?;
 
         log::info!("Wrote {} ({} objects) to {:?}", data_type, data.len(), path);
@@ -121,8 +128,8 @@ impl OutputWriter {
             .compression_level(Some(9));
 
         // Add password if specified
-        let options = if self.zip_password.is_some() {
-            options
+        let options = if let Some(pwd) = &self.zip_password {
+            options.with_deprecated_encryption(pwd.as_bytes())
         } else {
             options
         };
