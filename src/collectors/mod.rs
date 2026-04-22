@@ -8,9 +8,10 @@ pub mod containers;
 pub mod certificates;
 pub mod computer_enum;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use crate::types::*;
 
+#[derive(Clone)]
 pub struct CollectionResult {
     pub users: Vec<UserObject>,
     pub groups: Vec<GroupObject>,
@@ -219,6 +220,81 @@ pub fn resolve_aces(result: &mut CollectionResult, resolver: &DnSidResolver) {
         container.properties.does_any_ace_grant_owner_rights = Some(owr);
         container.properties.does_any_inherited_ace_grant_owner_rights = Some(iowr);
     }
+}
+
+/// Resolve high_value based on well-known RIDs
+pub fn resolve_high_value(result: &mut CollectionResult) {
+    // Well-known high-value RIDs (relative to domain SID)
+    const HV_RIDS: &[&str] = &[
+        "-512",  // Domain Admins
+        "-518",  // Schema Admins
+        "-519",  // Enterprise Admins
+        "-516",  // Domain Controllers
+        "-517",  // Cert Publishers (can issue certificates)
+        "-520",  // Group Policy Creator Owners
+    ];
+
+    let mut hv_sids: HashSet<String> = HashSet::new();
+
+    // Mark groups as high-value based on RID
+    for group in &mut result.groups {
+        if HV_RIDS.iter().any(|rid| group.object_identifier.ends_with(rid)) {
+            group.properties.high_value = Some(true);
+            hv_sids.insert(group.object_identifier.clone());
+        }
+    }
+
+    // Mark domains as high-value
+    for domain in &mut result.domains {
+        domain.properties.high_value = Some(true);
+    }
+
+    // Mark users as high-value if they're members of HV groups
+    let membership = build_membership(result);
+    for hv_group_sid in &hv_sids {
+        let members = resolve_all_members(hv_group_sid, &membership);
+        for member_sid in &members {
+            for user in &mut result.users {
+                if user.object_identifier == *member_sid {
+                    user.properties.high_value = Some(true);
+                }
+            }
+            for computer in &mut result.computers {
+                if computer.object_identifier == *member_sid {
+                    computer.properties.high_value = Some(true);
+                }
+            }
+        }
+    }
+}
+
+fn build_membership(result: &CollectionResult) -> HashMap<String, HashSet<String>> {
+    let mut map: HashMap<String, HashSet<String>> = HashMap::new();
+    for g in &result.groups {
+        let members: HashSet<String> = g.members
+            .as_ref()
+            .map(|m| m.iter().map(|p| p.object_identifier.clone()).collect())
+            .unwrap_or_default();
+        map.insert(g.object_identifier.clone(), members);
+    }
+    map
+}
+
+fn resolve_all_members(group_sid: &str, membership: &HashMap<String, HashSet<String>>) -> HashSet<String> {
+    let mut result_set = HashSet::new();
+    let mut stack = vec![group_sid.to_string()];
+    while let Some(sid) = stack.pop() {
+        if let Some(members) = membership.get(&sid) {
+            for m in members {
+                if result_set.insert(m.clone()) {
+                    if membership.contains_key(m) {
+                        stack.push(m.clone());
+                    }
+                }
+            }
+        }
+    }
+    result_set
 }
 
 /// Get parent DN by stripping the first RDN component

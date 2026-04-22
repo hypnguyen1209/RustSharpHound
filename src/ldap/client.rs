@@ -1,4 +1,6 @@
 use ldap3::{Ldap, LdapConnAsync, LdapConnSettings, Scope, SearchEntry};
+use ldap3::controls::RawControl;
+use ldap3::adapters::PagedResults;
 use std::time::Duration;
 use thiserror::Error;
 
@@ -143,6 +145,25 @@ impl LdapClient {
         Err(LdapError::Parse("Could not fetch domain SID".to_string()))
     }
 
+    /// Re-authenticate on the same connection to reset protocol state
+    pub async fn rebind(&mut self, args: &Args) -> Result<(), LdapError> {
+        if let (Some(username), Some(password)) = (&args.ldap_username, &args.ldap_password) {
+            self.ldap.simple_bind(username, password).await
+                .map_err(|e| LdapError::Bind(e.to_string()))?;
+        } else {
+            let dc_hostname = Self::resolve_dc_hostname(&mut self.ldap).await
+                .unwrap_or_else(|| args.ldap_server());
+            self.ldap.sasl_gssapi_bind(&dc_hostname).await
+                .map_err(|e| LdapError::Bind(format!("SSPI rebind failed: {}", e)))?;
+        }
+        Ok(())
+    }
+
+    /// Create a fresh LDAP connection (for ACL queries that need SD_FLAGS)
+    pub async fn reconnect(args: &Args) -> Result<Self, LdapError> {
+        Self::connect(args).await
+    }
+
     pub async fn paged_search(
         &mut self,
         raw_filter: &str,
@@ -193,17 +214,64 @@ impl LdapClient {
         filter: &str,
         attrs: &[&str],
     ) -> Result<Vec<SearchEntry>, LdapError> {
-        let (rs, _res) = self
-            .ldap
-            .search(&self.search_base, Scope::Subtree, filter, attrs)
-            .await
-            .map_err(|e| LdapError::Search(e.to_string()))?
-            .success()
-            .map_err(|e| LdapError::Search(e.to_string()))?;
+        let needs_sd = attrs.iter().any(|a| a.eq_ignore_ascii_case("nTSecurityDescriptor"));
 
-        let entries: Vec<SearchEntry> = rs.into_iter().map(SearchEntry::construct).collect();
-        log::info!("Search returned {} entries", entries.len());
-        Ok(entries)
+        if needs_sd {
+            // nTSecurityDescriptor requires SD_FLAGS control and proper LDAP paging.
+            // ldap3's search() does NOT page — it sends a single non-paged request,
+            // which crashes the BER decoder when thousands of SD blobs come back at once.
+            // streaming_search_with(PagedResults) pages in chunks of 500 and preserves
+            // the SD_FLAGS control on every page request.
+            let sd_flags = RawControl {
+                ctype: "1.2.840.113556.1.4.801".to_string(),
+                crit: false,
+                val: Some(ber_wrap_sd_flags(7)),
+            };
+            self.ldap.with_controls(vec![sd_flags]);
+
+            let mut stream = self.ldap
+                .streaming_search_with(
+                    PagedResults::new(500),
+                    &self.search_base,
+                    Scope::Subtree,
+                    filter,
+                    attrs.to_vec(),
+                )
+                .await
+                .map_err(|e| LdapError::Search(e.to_string()))?;
+
+            let mut entries = Vec::new();
+            loop {
+                match stream.next().await {
+                    Ok(Some(re)) => {
+                        // Skip referrals (tag 19) and intermediate messages (tag 25)
+                        if re.is_ref() || re.is_intermediate() {
+                            continue;
+                        }
+                        entries.push(SearchEntry::construct(re));
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        log::warn!("SD_FLAGS stream error after {} entries: {}", entries.len(), e);
+                        break;
+                    }
+                }
+            }
+            let _ = stream.finish().await;
+            log::info!("Paged SD_FLAGS search returned {} entries", entries.len());
+            Ok(entries)
+        } else {
+            let (rs, _res) = self.ldap
+                .search(&self.search_base, Scope::Subtree, filter, attrs)
+                .await
+                .map_err(|e| LdapError::Search(e.to_string()))?
+                .success()
+                .map_err(|e| LdapError::Search(e.to_string()))?;
+
+            let entries: Vec<SearchEntry> = rs.into_iter().map(SearchEntry::construct).collect();
+            log::info!("Search returned {} entries", entries.len());
+            Ok(entries)
+        }
     }
 
     /// Split a search into A-Z prefix queries to avoid sizeLimitExceeded
@@ -335,6 +403,22 @@ pub fn parse_timestamp(s: &str) -> Option<i64> {
     chrono::NaiveDateTime::parse_from_str(&clean, "%Y%m%d%H%M%S")
         .ok()
         .map(|dt| dt.and_utc().timestamp())
+}
+
+/// BER-encode an SD_FLAGS integer value for LDAP control 1.2.840.113556.1.4.801
+/// Value format: SEQUENCE { INTEGER flags }
+/// For flags=7 (Owner+Group+DACL+SACL): 30 03 02 01 07
+fn ber_wrap_sd_flags(flags: i32) -> Vec<u8> {
+    // Handle multi-byte integers
+    if flags < 0 {
+        // Negative: use longer encoding
+        vec![0x30, 0x07, 0x02, 0x05, 0x00, 0x00, 0x00, 0x00, flags as u8]
+    } else if flags <= 127 {
+        vec![0x30, 0x03, 0x02, 0x01, flags as u8]
+    } else {
+        // Multi-byte positive
+        vec![0x30, 0x05, 0x02, 0x03, 0x00, (flags >> 8) as u8, flags as u8]
+    }
 }
 
 /// Lookup attribute value, checking both string attrs and binary attrs.

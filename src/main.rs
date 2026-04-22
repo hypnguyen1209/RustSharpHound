@@ -4,6 +4,7 @@ mod ldap;
 mod collectors;
 mod acl;
 mod output;
+mod query;
 
 use clap::Parser;
 
@@ -26,6 +27,42 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("  BloodHound AD Collector (Rust) v{}", env!("CARGO_PKG_VERSION"));
     println!("  LDAP Query Obfuscation: {}", if args.no_obfuscation { "DISABLED" } else { "ENABLED" });
     println!();
+
+    // ── Handle --query list: print available queries and exit ──
+    if args.query.as_deref() == Some("list") {
+        query::print_query_list();
+        return Ok(());
+    }
+
+    // ── Handle offline query mode: --query <id> --query-dir <path> ──
+    if let Some(query_id) = &args.query {
+        if let Some(query_dir) = &args.query_dir {
+            println!("[*] Loading data from: {}", query_dir);
+            let data = query::QueryData::load_from_dir(std::path::Path::new(query_dir))?;
+            println!("[+] Loaded: {} users, {} groups, {} computers, {} domains",
+                data.users.len(), data.groups.len(), data.computers.len(), data.domains.len());
+
+            if query_id == "all" {
+                for q in query::list_queries() {
+                    let rows = query::run_query(q.id, &data);
+                    query::print_results(q.name, &rows);
+                }
+            } else {
+                let queries = query::list_queries();
+                let q = queries.iter().find(|q| q.id == query_id)
+                    .ok_or_else(|| format!("Unknown query: {}. Use --query list to see available queries.", query_id))?;
+                let rows = query::run_query(query_id, &data);
+                query::print_results(q.name, &rows);
+            }
+            return Ok(());
+        }
+    }
+
+    // ── Handle offline --query-dir without --query: error ──
+    if args.query_dir.is_some() && args.query.is_none() {
+        eprintln!("[-] --query-dir requires --query <id>. Use --query list to see available queries.");
+        return Ok(());
+    }
 
     let methods = args.resolve_collection_methods();
     println!("  Collection Methods: {:#?}", methods);
@@ -217,6 +254,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     resolve_allowed_to_act(&mut result, &dn_resolver);
     resolve_gpo_changes(&mut result, &dn_resolver);
     resolve_dc_registry(&mut result, &dn_resolver);
+    resolve_high_value(&mut result);
 
     println!("[+] Cross-reference resolution complete");
 
@@ -277,6 +315,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("    Cert Templates:     {}", result.cert_templates.len());
     println!("    Issuance Policies:  {}", result.issuance_policies.len());
     println!("    AIACAs:             {}", result.aiacas.len());
+
+    // ── Post-collection query mode ──
+    if let Some(query_id) = &args.query {
+        let qdata = query::QueryData::from_result(&result);
+        if query_id == "all" {
+            for q in query::list_queries() {
+                let rows = query::run_query(q.id, &qdata);
+                query::print_results(q.name, &rows);
+            }
+        } else {
+            let queries = query::list_queries();
+            if let Some(q) = queries.iter().find(|q| q.id == query_id) {
+                let rows = query::run_query(query_id, &qdata);
+                query::print_results(q.name, &rows);
+            } else {
+                eprintln!("[-] Unknown query: {}. Use --query list to see available queries.", query_id);
+            }
+        }
+    } else if args.query_all {
+        let qdata = query::QueryData::from_result(&result);
+        for q in query::list_queries() {
+            let rows = query::run_query(q.id, &qdata);
+            query::print_results(q.name, &rows);
+        }
+    }
 
     Ok(())
 }

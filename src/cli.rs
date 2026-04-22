@@ -207,6 +207,20 @@ pub struct Args {
           help = "Print the LDAP query filter after each search")]
     pub show_ldap_query: bool,
 
+    // ── Query Options ──
+
+    #[arg(long = "query",
+          help = "Run a prebuilt query against collected data (use --query list to see all)")]
+    pub query: Option<String>,
+
+    #[arg(long = "query-dir",
+          help = "Directory containing BloodHound JSON files to query (offline mode)")]
+    pub query_dir: Option<String>,
+
+    #[arg(long = "query-all", default_value = "false",
+          help = "Run all prebuilt queries after collection")]
+    pub query_all: bool,
+
     // ── Verbose ──
 
     #[arg(short = 'v', long = "verbose", default_value = "false",

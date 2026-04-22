@@ -73,7 +73,7 @@ pub fn parse_security_descriptor(
     let _offset_sacl = u32::from_le_bytes([sd_bytes[12], sd_bytes[13], sd_bytes[14], sd_bytes[15]]) as usize;
     let offset_dacl = u32::from_le_bytes([sd_bytes[16], sd_bytes[17], sd_bytes[18], sd_bytes[19]]) as usize;
 
-    let is_protected = (control & 0x0400) != 0; // SE_DACL_PROTECTED
+    let is_protected = (control & 0x1000) != 0; // SE_DACL_PROTECTED
 
     // Parse owner SID → Owns edge
     let owner_sid = if offset_owner > 0 && offset_owner < sd_bytes.len() {
@@ -87,11 +87,11 @@ pub fn parse_security_descriptor(
 
     if offset_dacl > 0 && offset_dacl < sd_bytes.len() {
         let dacl = &sd_bytes[offset_dacl..];
-        if dacl.len() >= 4 {
+        if dacl.len() >= 8 {
             let _dacl_revision = dacl[0];
-            let ace_count = u16::from_le_bytes([dacl[2], dacl[3]]) as usize;
+            let ace_count = u16::from_le_bytes([dacl[4], dacl[5]]) as usize;
 
-            let mut offset = 4; // Skip DACL header
+            let mut offset = 8; // Skip 8-byte DACL header: Revision+Sbz1+AclSize+AceCount+Sbz2
             for _ in 0..ace_count {
                 if offset + 4 > dacl.len() {
                     break;
